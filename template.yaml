@@ -1,0 +1,81 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: Leviathan AI problem generation worker
+
+Parameters:
+  OpenAiApiKeyParameterName:
+    Type: String
+    Default: leviathan/openai/api-key
+    Description: SSM SecureString parameter name holding the OpenAI API key, without the leading slash
+  OpenAiModel:
+    Type: String
+    Default: gpt-6.1-terra
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures:
+      - arm64
+    MemorySize: 256
+    Timeout: 120
+
+Resources:
+  RequestDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: leviathan-problem-generation-request-dlq
+      MessageRetentionPeriod: 1209600
+
+  RequestQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: leviathan-problem-generation-request
+      VisibilityTimeout: 720
+      MessageRetentionPeriod: 3600
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt RequestDeadLetterQueue.Arn
+        maxReceiveCount: 2
+
+  ResultQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: leviathan-problem-generation-result
+      VisibilityTimeout: 300
+      MessageRetentionPeriod: 86400
+
+  ProblemGenerationFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: leviathan-problem-generation
+      CodeUri: src/
+      Handler: leviathan_ai.handler.lambda_handler
+      Environment:
+        Variables:
+          RESULT_QUEUE_URL: !Ref ResultQueue
+          OPENAI_API_KEY_PARAMETER: !Sub "/${OpenAiApiKeyParameterName}"
+          OPENAI_MODEL: !Ref OpenAiModel
+      Policies:
+        - SQSSendMessagePolicy:
+            QueueName: !GetAtt ResultQueue.QueueName
+        - SSMParameterReadPolicy:
+            ParameterName: !Ref OpenAiApiKeyParameterName
+      Events:
+        Request:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt RequestQueue.Arn
+            BatchSize: 1
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+            ScalingConfig:
+              MaximumConcurrency: 2
+
+Outputs:
+  RequestQueueUrl:
+    Value: !Ref RequestQueue
+  RequestQueueArn:
+    Value: !GetAtt RequestQueue.Arn
+  ResultQueueUrl:
+    Value: !Ref ResultQueue
+  ResultQueueArn:
+    Value: !GetAtt ResultQueue.Arn
